@@ -5,12 +5,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { date, pct, price } from '../lib/format';
 import { pollJob, submitJob } from '../lib/jobs';
+import type { StartRequest } from '../lib/paper';
 import type { Job, Metrics, SweepRow, Trade, Verdict } from '../lib/types';
 import { TF_SECONDS, canMove, sameHandles, toSpans, type Handles, type WindowSpans } from '../lib/windows';
 
 import EquityChart, { money } from './EquityChart';
 import RankScatter from './RankScatter';
 import ScoreRing, { BAND_TONE } from './ScoreRing';
+import StartPaperSheet from './StartPaperSheet';
 import { loadLibrary } from './StrategiesView';
 
 /* One test's page, inside the Results tab: where a run from Strategies lands,
@@ -36,9 +38,12 @@ type Window = 'train' | 'test' | 'full' | 'holdout';
 
 const COMMIT_MS = 650;        // a pause after moving a window before it is re-run
 
-type Props = { id: number; sweepId: number | null; onBack: () => void; onNewTest: () => void };
+type Props = {
+  id: number; sweepId: number | null; onBack: () => void; onNewTest: () => void;
+  onStartPaper?: (r: StartRequest) => Promise<string | null>;
+};
 
-export default function TestView({ id, sweepId, onBack, onNewTest }: Props) {
+export default function TestView({ id, sweepId, onBack, onNewTest, onStartPaper }: Props) {
   const router = useRouter();
   const [bt, setBt] = useState<Job | null>(null);
   const [sw, setSw] = useState<Job | null>(null);
@@ -253,7 +258,7 @@ export default function TestView({ id, sweepId, onBack, onNewTest }: Props) {
         title={meta.title} bt={bt} sw={sw} view={view} setView={setView}
         chosen={chosen} picked={!!chosenParams} rerunning={rerunning} onUse={applyRow} error={error}
         draft={draft} setDraft={setDraft} onWindows={commitWindows} rewind={rewind} extending={extending}
-        labels={meta.labels} onBack={onBack} onNewTest={onNewTest}
+        labels={meta.labels} onBack={onBack} onNewTest={onNewTest} onStartPaper={onStartPaper}
       />
     </div></div>
   );
@@ -304,10 +309,12 @@ type ResultsProps = {
   draft: Handles | null; setDraft: (h: Handles) => void; onWindows: (h: Handles | null) => void;
   rewind: { stage: 'backtest' | 'sweep'; progress: number } | null;
   extending: boolean;
+  onStartPaper?: (r: StartRequest) => Promise<string | null>;
 };
 
 function Results({ title, bt, sw, view, setView, chosen, picked, rerunning, onUse, onBack, onNewTest, error, labels,
-                   draft, setDraft, onWindows, rewind, extending }: ResultsProps) {
+                   draft, setDraft, onWindows, rewind, extending, onStartPaper }: ResultsProps) {
+  const [sheet, setSheet] = useState(false);
   const r = bt.result!;
   // Older results have no holdout run; their Holdout tab falls back to test.
   const shownView: Window = r.metrics?.[view] ? view : 'test';
@@ -339,6 +346,17 @@ function Results({ title, bt, sw, view, setView, chosen, picked, rerunning, onUs
   // Short column heads: the spec's label without its parenthetical.
   const labelOf = (k: string) => (labels[k] ?? k.replace(/_/g, ' ')).replace(/ \(.*\)/, '').replace(/^Minimum trend strength/, 'Min. trend');
 
+  // What a paper session freezes: these exact settings, market and costs.
+  function paperRequest(): StartRequest {
+    const c = r.metrics?.test?.costs as CostRecord | undefined;
+    return {
+      testId: bt.id, title: title || r.strategy, symbol: r.symbol, timeframe: r.timeframe,
+      params: r.params ?? {}, labels, score: shownVerdict?.score ?? null, band: shownVerdict?.band ?? null, unscored,
+      commissionPct: c?.commission_pct ?? (c?.commission_type === 'percent' || c?.commission_type == null ? c?.commission_value ?? 0 : 0),
+      slippageBps: c?.slippage_bps ?? 0, costText: costPhrase(c),
+    };
+  }
+
   return (
     <div className="sv-results">
       <div className="sv-rtop">
@@ -351,6 +369,11 @@ function Results({ title, bt, sw, view, setView, chosen, picked, rerunning, onUs
             : 'This test has no score: its sweep failed, or it ran before scoring existed'}>
             {sw && sw.status !== 'done' && sw.status !== 'failed' ? 'Scoring…' : 'Unscored'}</span>}
         <button type="button" className="sv-link" onClick={onNewTest}>New test</button>
+        {onStartPaper && !isLegacy(bt) && (
+          <button type="button" className="glass-btn pv-start" onClick={() => setSheet(true)}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
+            Start paper trading</button>
+        )}
         <Tabs value={shownView} onChange={setView} holdout={!!r.metrics?.holdout} />
       </div>
 
@@ -419,6 +442,15 @@ function Results({ title, bt, sw, view, setView, chosen, picked, rerunning, onUs
       {verdict && <Judged v={verdict} varied={varied} labelOf={labelOf} />}
 
       {bt.trades && <TradeList trades={bt.trades} testStart={w.test.start} holdoutStart={w.holdout.start} stale={!settled} />}
+
+      {sheet && onStartPaper && (
+        <StartPaperSheet req={paperRequest()} onClose={() => setSheet(false)}
+                         onStart={async () => {
+                           const e = await onStartPaper(paperRequest());
+                           if (!e) setSheet(false);
+                           return e;
+                         }} />
+      )}
 
       <div className="sv-costnote">
         Every number above already pays <b>{costPhrase(m.costs as CostRecord | undefined)}</b> on
