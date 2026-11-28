@@ -264,3 +264,111 @@ CREATE UNIQUE INDEX IF NOT EXISTS runs_dedupe_v2
 
 CREATE INDEX IF NOT EXISTS runs_job ON runs (job_id);
 CREATE INDEX IF NOT EXISTS strategies_name ON strategies (name, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Paper trading (Weeks 9–10). Additive, like the blocks above.
+-- ---------------------------------------------------------------------------
+--
+-- A session is one successful backtest, frozen -- its strategy row (rows are
+-- never edited: an edit is a new row), settings, market, adjustment and costs
+-- -- trading incoming closed bars with its own paper money. The web app
+-- inserts sessions and flips pause/resume/stop; only the trader process
+-- (btb.paper) writes orders, fills and equity. See deploy/paper-roles.sql.
+CREATE TABLE IF NOT EXISTS paper_sessions (
+    id              bigserial PRIMARY KEY,
+    user_id         uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source_job_id   bigint NOT NULL REFERENCES jobs(id),     -- the successful backtest
+    strategy_id     uuid NOT NULL REFERENCES strategies(id), -- the exact script version
+    title           text NOT NULL,
+    symbol          text NOT NULL,
+    timeframe       text NOT NULL,
+    asset_class     text NOT NULL,
+    adjust          text NOT NULL DEFAULT 'none',
+    params          jsonb NOT NULL,
+    costs           jsonb NOT NULL DEFAULT '{}'::jsonb,      -- the backtest payload's costs, if any
+    config          jsonb NOT NULL DEFAULT '{}'::jsonb,      -- the backtest's recorded config
+    score           real,                                     -- NULL: unscored, or no sweep
+    band            text,
+    unscored        boolean NOT NULL DEFAULT false,
+    initial_capital double precision NOT NULL DEFAULT 1000,
+    execution_mode  text NOT NULL DEFAULT 'sim_bar' CHECK (execution_mode IN ('sim_bar', 'sim_quote')),
+    fill_model      integer NOT NULL DEFAULT 1,
+    backtest_dd_pct real,
+    dd_limit_pct    real NOT NULL DEFAULT 25,
+    status          text NOT NULL DEFAULT 'waiting'
+                    CHECK (status IN ('waiting','running','paused','held','halted','stopping','stopped')),
+    reason          text,                                     -- why paused / held / halted
+    started_ts      bigint NOT NULL,                          -- when it was started (epoch s)
+    trade_start_ts  bigint,                                   -- first bar it may trade: opened at/after start
+    start_px        double precision,                         -- that bar's open: what holding is measured from
+    last_bar_ts     bigint,                                   -- open time of the newest processed bar
+    next_due_ts     bigint,                                   -- when its next bar is due to close (trader-kept)
+    stopped_ts      bigint,
+    cash            double precision NOT NULL,
+    position        double precision NOT NULL DEFAULT 0,
+    last_target     double precision NOT NULL DEFAULT 0,      -- the script's last intended exposure
+    peak_equity     double precision NOT NULL,
+    data_delay_s    real,                                     -- bar close -> stored, last measured
+    lag_s           real,                                     -- bar close -> processed, last measured
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS paper_sessions_user ON paper_sessions (user_id, status);
+CREATE INDEX IF NOT EXISTS paper_sessions_active ON paper_sessions (status)
+    WHERE status IN ('waiting','running','paused','held','stopping');
+
+-- An order is the script's intent after a closed bar: its target exposure,
+-- filled at the NEXT bar's open (bar mode). Written in the same transaction as
+-- the bar that produced it, and keyed by (session, signal bar), so a retry can
+-- never add a second one.
+CREATE TABLE IF NOT EXISTS paper_orders (
+    id              bigserial PRIMARY KEY,
+    session_id      bigint NOT NULL REFERENCES paper_sessions(id) ON DELETE CASCADE,
+    signal_bar_ts   bigint NOT NULL,
+    target          double precision NOT NULL,                -- exposure, -1..1
+    reduce_only     boolean NOT NULL DEFAULT false,
+    reason          text NOT NULL,
+    status          text NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','filled','cancelled')),
+    idempotency_key text NOT NULL UNIQUE,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    done_at         timestamptz
+);
+CREATE INDEX IF NOT EXISTS paper_orders_pending ON paper_orders (session_id) WHERE status = 'pending';
+
+-- A fill: one leg of an order (a reversal closes, then opens).
+CREATE TABLE IF NOT EXISTS paper_fills (
+    id             bigserial PRIMARY KEY,
+    order_id       bigint NOT NULL REFERENCES paper_orders(id) ON DELETE CASCADE,
+    session_id     bigint NOT NULL REFERENCES paper_sessions(id) ON DELETE CASCADE,
+    fill_sequence  integer NOT NULL,
+    ts             bigint NOT NULL,                           -- open time of the bar it filled on
+    ref            double precision NOT NULL,                 -- the price it filled against
+    price          double precision NOT NULL,                 -- after adverse slippage
+    qty            double precision NOT NULL,                 -- signed: buys positive
+    fee            double precision NOT NULL,
+    why            text NOT NULL,
+    UNIQUE (order_id, fill_sequence)
+);
+CREATE INDEX IF NOT EXISTS paper_fills_session ON paper_fills (session_id, ts);
+
+CREATE TABLE IF NOT EXISTS paper_equity (
+    session_id  bigint NOT NULL REFERENCES paper_sessions(id) ON DELETE CASCADE,
+    bar_ts      bigint NOT NULL,                              -- open time; valued at its close
+    cash        double precision NOT NULL,
+    position    double precision NOT NULL,
+    mark        double precision NOT NULL,
+    equity      double precision NOT NULL,
+    hold        double precision NOT NULL,                    -- the capital, simply held
+    PRIMARY KEY (session_id, bar_ts)
+);
+
+CREATE TABLE IF NOT EXISTS paper_events (
+    id          bigserial PRIMARY KEY,
+    session_id  bigint NOT NULL REFERENCES paper_sessions(id) ON DELETE CASCADE,
+    ts          bigint NOT NULL,
+    kind        text NOT NULL,
+    message     text NOT NULL,
+    meta        jsonb
+);
+CREATE INDEX IF NOT EXISTS paper_events_session ON paper_events (session_id, id);

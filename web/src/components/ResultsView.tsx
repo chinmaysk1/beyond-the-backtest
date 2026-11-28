@@ -4,8 +4,10 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { pct } from '../lib/format';
+import type { StartRequest } from '../lib/paper';
 import type { TestSummary } from '../lib/types';
 
+import FilterPanel, { NO_FILTERS, type Filters, type Sort } from './FilterPanel';
 import ScoreRing from './ScoreRing';
 import type { Opened } from './StrategiesView';
 import TestView from './TestView';
@@ -21,22 +23,19 @@ import TestView from './TestView';
  * list scrolls, cards ignore the pointer, so a still cursor does not set off
  * hover repaints on every card passing under it. See web/PLAN.md, "Glass". */
 
-type Sort = 'score' | 'ret' | 'edge' | 'new';
-const SORTS: [Sort, string][] = [['score', 'Score'], ['ret', 'Return'], ['edge', 'vs holding'], ['new', 'Newest']];
 const TFS = ['5m', '15m', '30m', '1h', '4h', '1d'];
 const SCORING_POLL_MS = 3000;
 
-export default function ResultsView({ open, setOpen, onNewTest }: {
+export default function ResultsView({ open, setOpen, onNewTest, onStartPaper }: {
   open: Opened | null; setOpen: (t: Opened | null) => void; onNewTest: () => void;
+  onStartPaper?: (r: StartRequest) => Promise<string | null>;
 }) {
   if (open) {
-    return <TestView id={open.id} sweepId={open.sweepId} onBack={() => setOpen(null)} onNewTest={onNewTest} />;
+    return <TestView id={open.id} sweepId={open.sweepId} onBack={() => setOpen(null)} onNewTest={onNewTest} onStartPaper={onStartPaper} />;
   }
   return <TestGrid onOpen={setOpen} onNewTest={onNewTest} />;
 }
 
-type Filters = { q: string; sort: Sort; min: number; beat: boolean; markets: string[]; tfs: string[] };
-const NO_FILTERS: Filters = { q: '', sort: 'score', min: 0, beat: false, markets: [], tfs: [] };
 
 function TestGrid({ onOpen, onNewTest }: { onOpen: (t: Opened) => void; onNewTest: () => void }) {
   const router = useRouter();
@@ -100,8 +99,6 @@ function TestGrid({ onOpen, onNewTest }: { onOpen: (t: Opened) => void; onNewTes
     return xs.sort((a, b) => by[f.sort](a) - by[f.sort](b) || b.id - a.id);
   }, [tests, f]);
 
-  const toggle = (k: 'markets' | 'tfs', v: string) =>
-    setF((x) => ({ ...x, [k]: x[k].includes(v) ? x[k].filter((y) => y !== v) : [...x[k], v] }));
   const n = tests?.length ?? 0;
 
   return (
@@ -132,54 +129,8 @@ function TestGrid({ onOpen, onNewTest }: { onOpen: (t: Opened) => void; onNewTes
               </div>
             ) : (
               <div className="rv-layout">
-                <aside className="glass rv-filters">
-                  <div className="rv-ftop"><b>Filters</b>
-                    <button type="button" className="rv-clear" onClick={() => setF((x) => ({ ...NO_FILTERS, sort: x.sort }))}>Clear</button></div>
-                  <label className="rv-search">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                      <circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-                    <input value={f.q} placeholder="Search" aria-label="Search strategy or market"
-                           onChange={(e) => setF((x) => ({ ...x, q: e.target.value }))} />
-                  </label>
-                  <div>
-                    <div className="rv-fh">Sort by</div>
-                    <div className="rv-sort">
-                      {SORTS.map(([k, label]) => (
-                        <button key={k} type="button" className={f.sort === k ? 'on' : ''}
-                                onClick={() => setF((x) => ({ ...x, sort: k }))}>{label}</button>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="rv-fh">Score at least</div>
-                    <div className="rv-range">
-                      <input type="range" min={0} max={100} value={f.min} aria-label="Minimum score"
-                             onChange={(e) => setF((x) => ({ ...x, min: +e.target.value }))} />
-                      <span className="mono">{f.min}</span>
-                    </div>
-                  </div>
-                  <label className="rv-toggle">
-                    <span>Beat buy-and-hold</span>
-                    <input type="checkbox" checked={f.beat} onChange={(e) => setF((x) => ({ ...x, beat: e.target.checked }))} />
-                    <i aria-hidden="true" />
-                  </label>
-                  <div>
-                    <div className="rv-fh">Market</div>
-                    <div className="rv-chips">
-                      {markets.map((m) => (
-                        <button key={m} type="button" className={f.markets.includes(m) ? 'on' : ''} onClick={() => toggle('markets', m)}>{m}</button>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="rv-fh">Timeframe</div>
-                    <div className="rv-chips">
-                      {tfs.map((x) => (
-                        <button key={x} type="button" className={f.tfs.includes(x) ? 'on' : ''} onClick={() => toggle('tfs', x)}>{x}</button>
-                      ))}
-                    </div>
-                  </div>
-                </aside>
+                <FilterPanel f={f} setF={setF} markets={markets} tfs={tfs}
+                             beatLabel="Beat buy-and-hold" searchLabel="Search strategy or market" />
 
                 <section className="rv-grid">
                   {shown.map((t) => <Card key={t.id} t={t} onOpen={onOpen} />)}

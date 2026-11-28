@@ -24,6 +24,7 @@ What this project runs there:
 | `btb-postgres` | the database, on `127.0.0.1` and the `btb` network only | |
 | `btb-worker` | backtests and sweeps (Pine through PineForge), data refresh when idle | 2 cores, 4 GB |
 | `btb-checker` | answers Pine `check` jobs only, so a sweep never delays a check | 0.5 core, 512 MB |
+| `btb-trader` | paper trading: fills, marks and guards each session as its bars close, and fetches those bars the moment they close; own DB role `btb_trader` (`paper-roles.sql`) | 1 core, 1 GB |
 | `btb-web` | the Next.js app and the MCP server; reachable only through Caddy | 0.75 core, 1 GB |
 | `btb-caddy` | TLS for `BTB_DOMAIN`, the only public ports | |
 
