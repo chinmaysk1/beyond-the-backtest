@@ -73,6 +73,20 @@ docker run -d --name btb-checker --network "$NET" --restart unless-stopped \
   btb-backend btb.engine worker --kinds check --no-refresh --poll 0.1 >/dev/null
 echo "checker started"
 
+# The paper trader (Weeks 9-10): its own process, so research code can never
+# place an order, and its own database role (paper-roles.sql), so it can read
+# market data and write only paper_* tables. Its password is generated once and
+# kept beside this checkout, readable by this user only.
+TRADER_PW_FILE="$(dirname "$0")/../.trader_pw"
+if [ ! -s "$TRADER_PW_FILE" ]; then
+  ( umask 077; head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32 > "$TRADER_PW_FILE" )
+fi
+TRADER_PW="$(cat "$TRADER_PW_FILE")"
+docker exec -i "$PG" psql -U btb -d btb -q -v ON_ERROR_STOP=1 -v pw="$TRADER_PW"   < "$(dirname "$0")/paper-roles.sql"
+docker rm -f btb-trader >/dev/null 2>&1 || true
+docker run -d --name btb-trader --network "$NET" --restart unless-stopped   --cpus=1 --memory=1g   -v btb_pinecache:/var/cache/btb-pine   -e BTB_DB_PASSWORD="$BTB_DB_PASSWORD"   -e BTB_TRADER_DB_USER=btb_trader -e BTB_TRADER_DB_PASSWORD="$TRADER_PW" -e TZ=UTC   btb-backend btb.paper trader >/dev/null
+echo "trader started (docker logs -f btb-trader)"
+
 # The web app and Caddy only when a domain is set: without one there is no
 # certificate to get, and nothing public to serve.
 if [ -n "${BTB_DOMAIN:-}" ]; then

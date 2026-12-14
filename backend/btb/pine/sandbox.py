@@ -51,7 +51,8 @@ def _init(so: str, feed: np.ndarray, shared: dict):
         resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
     except (ValueError, OSError):            # pragma: no cover - limits above the hard cap
         pass
-    os.environ.pop("BTB_DB_PASSWORD", None)  # nothing a strategy runs can use it
+    for k in ("BTB_DB_PASSWORD", "BTB_TRADER_DB_PASSWORD", "PGPASSWORD"):
+        os.environ.pop(k, None)              # nothing a strategy runs can use them
     from .native import Engine
     _ENGINE = Engine(Path(so))
     for f in shared.get("feeds", ()):

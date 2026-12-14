@@ -22,7 +22,7 @@ export const ROOMS: Room[] = [
   { id: 'results', title: 'Results', live: true,
     desc: 'Every test, its score, and every setting it tried.',
     icon: 'M5 12l4 4L19 6' },
-  { id: 'paper', title: 'Paper trading', live: false,
-    desc: 'Live prices, pretend money, before real money.',
+  { id: 'paper', title: 'Paper trading', live: true,
+    desc: 'Live prices, paper money, before real money.',
     icon: 'M3 12h4l3-8 4 16 3-8h4' },
 ];

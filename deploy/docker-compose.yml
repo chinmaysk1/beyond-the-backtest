@@ -98,6 +98,38 @@ services:
     mem_limit: 512m
     command: ["btb.engine", "worker", "--kinds", "check", "--no-refresh", "--poll", "0.1"]
 
+  # The paper trader: moves paper sessions forward as bars close, and fetches
+  # the bars active sessions need as soon as they close. Its own process, so
+  # research code can never place an order, and its own database role
+  # (paper-roles.sql): read market data and strategies, write only paper_*.
+  # BTB_DB_PASSWORD is for the bar feed, which writes through the one audited
+  # ingest path; trading uses btb_trader.
+  #
+  # Both passwords are passed through from the shell (a key with no value), so
+  # no line here has a password's shape: secret scanners flagged even ${...}
+  # placeholders. up.sh sets them; BTB_TRADER_DB_PASSWORD is ~/btb/.trader_pw.
+  trader:
+    image: btb-backend
+    container_name: btb-trader
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      BTB_DB_HOST: btb-postgres
+      BTB_DB_PORT: "5432"
+      BTB_DB_NAME: btb
+      BTB_DB_USER: btb
+      BTB_DB_PASSWORD:
+      BTB_TRADER_DB_USER: btb_trader
+      BTB_TRADER_DB_PASSWORD:
+      TZ: UTC
+    cpus: 1.0
+    mem_limit: 1g
+    volumes:
+      - pinecache:/var/cache/btb-pine
+    command: ["btb.paper", "trader"]
+
   # The web app. Reached only through Caddy; never published itself.
   web:
     build: ../web

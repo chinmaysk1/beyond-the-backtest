@@ -1,0 +1,96 @@
+/* -- Paper trading: session cards, a session's page, the start sheet ----------
+ *
+ * Built from the Results and test-page pieces (rv-*, sv-*) so it reads as the
+ * same product; only what paper trading adds lives here. */
+
+.pv-h2 { grid-column: 1 / -1; margin: 18px 0 -6px; font: 400 15px var(--font-headline), var(--font-display), sans-serif; color: var(--text-2); letter-spacing: -.01em; }
+.pv-card { gap: 16px; }
+.pv-card.dim { opacity: .62; }
+.pv-card.dim:hover { opacity: .9; }
+.pv-pos { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--text-2); }
+.pv-state { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
+.pv-state.warn { color: var(--warn); } .pv-state.bad { color: var(--bad); }
+.pv-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.pv-dot.running { background: var(--good); box-shadow: 0 0 0 3px rgba(63,158,116,.16); animation: pvPulse 2.4s var(--ease) infinite; }
+.pv-dot.waiting { background: var(--text-2); }
+.pv-dot.paused, .pv-dot.held, .pv-dot.stopping { background: var(--warn); }
+.pv-dot.halted { background: var(--bad); }
+.pv-dot.stopped { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-3); }
+@keyframes pvPulse { 50% { box-shadow: 0 0 0 5px rgba(63,158,116,0); } }
+@media (prefers-reduced-motion: reduce) { .pv-dot.running { animation: none; } }
+.pv-spark-empty { display: flex; align-items: center; }
+.pv-spark-empty span { display: block; width: 100%; border-top: 1px dashed rgba(255,255,255,.12); }
+
+/* a session's page */
+.pv-ctrls { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.pv-danger { color: var(--bad); }
+.pv-danger:hover { color: #e07a72; }
+.pv-say { display: flex; align-items: center; gap: 9px; font-size: 13px; }
+.pv-say.warn { color: var(--warn); } .pv-say.bad { color: var(--bad); }
+.sv-stat b.pv-small { font-size: 16px; line-height: 1.5; }
+.pv-chart { padding-top: 30px; }
+.pv-two { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 56px; }
+.pv-events { list-style: none; margin: 0; padding: 0; }
+.pv-events li { display: grid; grid-template-columns: 112px 16px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 9px 0;
+  border-bottom: 1px solid rgba(255,255,255,.06); font-size: 12px; color: var(--text-2); }
+.pv-events li .mono { color: var(--text-3); font-size: 11px; }
+.pv-events li svg { color: var(--text-3); transform: translateY(2px); }
+.pv-events li p { margin: 0; line-height: 1.5; }
+.pv-events li.stale svg, .pv-events li.hold svg, .pv-events li.flag svg, .pv-events li.pause svg { color: var(--warn); }
+.pv-events li.error svg { color: var(--bad); }
+.pv-events li.fill svg, .pv-events li.start svg, .pv-events li.resume svg { color: var(--good); }
+.pv-frozen { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 11px 16px; margin: 0; font-size: 12.5px; }
+.pv-frozen dt { color: var(--text-3); }
+.pv-frozen dd { margin: 0; color: var(--text-2); line-height: 1.5; }
+
+/* the chart: the Data page's CandleChart, with the session drawn on it */
+.pc-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.pc-bar-right { display: flex; gap: 10px; margin-left: auto; flex-wrap: wrap; }
+.pc-bar .seg button { position: relative; }
+.pc-own { position: absolute; left: 50%; bottom: 2px; width: 3px; height: 3px; margin-left: -1.5px; border-radius: 50%; background: var(--good); }
+.pc-read { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-height: 20px; margin-top: 16px; font-size: 11.5px; color: var(--text-2); }
+.pc-read span { color: var(--text-3); }
+.pc-read b { font-weight: 500; margin-left: 4px; color: var(--text); }
+.pc-k { display: inline-flex; align-items: center; gap: 6px; }
+.pc-k i { display: inline-block; width: 12px; height: 2px; border-radius: 2px; }
+.pc-legend { margin-left: auto; display: inline-flex; align-items: center; gap: 12px; }
+.pc-tri { font-size: 9px; margin: 0 3px 0 0 !important; font-weight: 400 !important; }
+.pc-tri.buy { color: #2f9e79 !important; } .pc-tri.sell { color: #cf5a52 !important; margin-left: 6px !important; }
+.pc-canvas { position: relative; height: 500px; margin-top: 8px; }
+.pc-msg { display: grid; place-items: center; height: 100%; color: var(--text-3); font-size: 12.5px; }
+.pc-note { margin: 8px 0 0; font-size: 11px; color: var(--text-3); }
+@media (max-width: 620px) { .pc-canvas { height: 400px; } .pc-legend { margin-left: 0; } }
+
+/* starting one, from a test's page */
+.pv-start { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
+.pv-sheet-bg { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px;
+  background: rgba(3, 4, 6, .62); animation: pvFade .25s var(--ease) both; }
+.pv-sheet { width: min(540px, 100%); padding: 26px 28px 22px; border-radius: 24px;
+  background: linear-gradient(170deg, var(--glass-fill-a), var(--glass-fill-b)), rgba(12, 14, 18, .985);
+  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
+  max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain;
+  animation: pvRise .35s var(--ease-out) both; }
+.pv-sheet-top { display: flex; align-items: center; justify-content: space-between; }
+.pv-sheet-top h2 { margin: 0; font: 300 24px var(--font-headline), var(--font-display), sans-serif; letter-spacing: -.02em; }
+.pv-sheet-lead { margin: 10px 0 22px; color: var(--text-2); font-size: 13.5px; }
+.pv-dim { color: var(--text-3); }
+.pv-sheet-lead b { color: var(--text); font-weight: 500; }
+.pv-sheet-note { margin: 20px 0 0; padding: 10px 14px; border-radius: 12px; background: var(--warn-bg); color: var(--warn); font-size: 12px; line-height: 1.5; }
+.pv-sheet-note.bad { background: var(--bad-bg); color: var(--bad); }
+.pv-ctrls.busy { opacity: .6; }
+.pv-sheet-btns { display: flex; align-items: center; justify-content: flex-end; gap: 18px; margin-top: 24px; }
+.pv-go { color: var(--text); padding: 10px 20px; }
+@keyframes pvFade { from { opacity: 0; } }
+@keyframes pvRise { from { opacity: 0; transform: translateY(14px) scale(.98); } }
+
+@media (max-width: 980px) {
+  .pv-two { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .pv-ctrls { margin-left: 0; width: 100%; }
+}
+@media (max-width: 620px) {
+  .pv-events li { grid-template-columns: 16px minmax(0, 1fr); }
+  .pv-events li .mono { grid-column: 1 / -1; }
+  .pv-frozen { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .pv-frozen dd { margin-bottom: 10px; }
+  .pv-sheet { padding: 22px 18px 18px; }
+}

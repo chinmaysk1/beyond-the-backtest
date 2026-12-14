@@ -25,7 +25,23 @@ import type { Bar } from '../lib/adjust';
  * spans the full width and the oldest candles fade toward the left, so it
  * recedes behind the floating panel instead of stopping at an edge. That depth
  * is a per-candle alpha ramp -- cheap, and it never touches the compositor.
+ *
+ * Optional layers for the Paper room, drawn in this same pass so the session
+ * reads on exactly the Data page's chart: `overlays` (lines, in price units,
+ * part of the vertical range), `markers` (a buy arrow under its bar, a sell
+ * arrow over it, plus a tick at the fill price) and `vlines` ("Started",
+ * "Paused"). Each lands on the bar whose time span holds its timestamp, so they
+ * stay put when the timeframe changes. `fitFrom` opens a new series wide enough
+ * to show everything from that time to now.
  */
+
+export type Overlay = { color: string; width: number; alpha?: number; points: { ts: number; value: number }[] };
+export type Marker = { ts: number; side: 'buy' | 'sell'; price: number };
+export type VLine = { ts: number; label: string; color: string };
+/* Lines in other units than price (a paper session's dollars), drawn over the
+ * candles on their OWN vertical scale, read on a second axis to the right of
+ * the price axis. */
+export type Secondary = { lines: Overlay[]; baseline?: number; fmt: (v: number) => string; title?: string };
 
 const COLORS = {
   up: '#2f9e79',
@@ -42,6 +58,7 @@ const COLORS = {
 const PAD_RIGHT = 62;
 const PAD_BOTTOM = 26;
 const PAD_TOP = 28;
+const AXIS2 = 66;            // the second axis, right of the price axis
 const FADE_FROM = 0.22;
 const MIN_ALPHA = 0.3;
 
@@ -62,10 +79,16 @@ type Props = {
    * data ends there. */
   onNeedMore?: () => void;
   onHover: (bar: Bar | null) => void;
+  overlays?: Overlay[];
+  markers?: Marker[];
+  vlines?: VLine[];
+  fitFrom?: number;
+  secondary?: Secondary;
 };
 
 export default function CandleChart({
   bars, seriesKey, scale = 'linear', showVolume = true, onNeedMore, onHover,
+  overlays, markers, vlines, fitFrom, secondary,
 }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const size = useRef({ w: 0, h: 0 });
@@ -90,11 +113,12 @@ export default function CandleChart({
 
   const geom = useCallback(() => {
     const { w, h } = size.current;
-    const plotW = w - PAD_RIGHT;
+    const padR = PAD_RIGHT + (secondary ? AXIS2 : 0);
+    const plotW = w - padR;
     const volH = showVolume ? Math.max(40, h * 0.15) : 0;
     const plotH = h - PAD_TOP - PAD_BOTTOM - volH - (showVolume ? 10 : 0);
-    return { w, h, plotW, plotH, volH };
-  }, [showVolume]);
+    return { w, h, plotW, plotH, volH, padR };
+  }, [showVolume, secondary]);
 
   const draw = useCallback(() => {
     const canvas = ref.current;
@@ -119,6 +143,21 @@ export default function CandleChart({
       if (b.high > hi) hi = b.high;
       if (b.low < lo) lo = b.low;
       if (b.volume > maxV) maxV = b.volume;
+    }
+    // The bar holding a timestamp, as an index into `slice`, or null off-screen.
+    const first = Math.max(0, end - count);
+    const at = (t: number): number | null => {
+      let a = 0, z = bars.length - 1;
+      if (z < 0 || t < bars[0].ts) return null;
+      while (a < z) { const m = (a + z + 1) >> 1; if (bars[m].ts <= t) a = m; else z = m - 1; }
+      return a >= first && a < end ? a - first : null;
+    };
+    for (const o of overlays ?? []) {
+      for (const p of o.points) {
+        if (at(p.ts) === null || !(p.value > 0)) continue;
+        if (p.value > hi) hi = p.value;
+        if (p.value < lo) lo = p.value;
+      }
     }
     /* Log scale plots equal PERCENTAGE moves as equal distances, which is the
      * right view for anything that has changed by orders of magnitude -- BTC
@@ -219,6 +258,110 @@ export default function CandleChart({
     }
     ctx.globalAlpha = 1;
 
+    // --- paper session layers --------------------------------------------------
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, plotW, H - PAD_BOTTOM); ctx.clip();
+    for (const vl of vlines ?? []) {
+      const i = at(vl.ts);
+      if (i === null) continue;
+      const vx = Math.round(x(i) - slot / 2) + 0.5;
+      ctx.strokeStyle = vl.color; ctx.globalAlpha = 0.55; ctx.setLineDash([3, 4]); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(vx, PAD_TOP - 10); ctx.lineTo(vx, H - PAD_BOTTOM); ctx.stroke();
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
+      ctx.font = '11px var(--font-display), system-ui, sans-serif';
+      ctx.fillStyle = vl.color; ctx.textBaseline = 'middle';
+      const flip = vx + 6 + ctx.measureText(vl.label).width > plotW - 4;
+      ctx.textAlign = flip ? 'right' : 'left';
+      ctx.fillText(vl.label, flip ? vx - 6 : vx + 6, PAD_TOP - 12);
+    }
+    for (const o of overlays ?? []) {
+      // One point per bar: a coarser timeframe keeps each bar's last value.
+      const byBar = new Map<number, number>();
+      for (const p of o.points) { const i = at(p.ts); if (i !== null) byBar.set(i, p.value); }
+      const pts = [...byBar.entries()].sort((a, b) => a[0] - b[0]);
+      if (pts.length < 2) continue;
+      ctx.strokeStyle = o.color; ctx.lineWidth = o.width; ctx.globalAlpha = o.alpha ?? 1;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      pts.forEach(([i, val], k) => (k ? ctx.lineTo(x(i), y(val)) : ctx.moveTo(x(i), y(val))));
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    for (const m of markers ?? []) {
+      const i = at(m.ts);
+      if (i === null) continue;
+      const b = slice[i], cx = x(i), buy = m.side === 'buy';
+      const c = buy ? COLORS.up : COLORS.down;
+      const tick = Math.max(4, bodyW * 0.8);
+      ctx.strokeStyle = c; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(cx - tick, Math.round(y(m.price)) + 0.5); ctx.lineTo(cx + tick, Math.round(y(m.price)) + 0.5); ctx.stroke();
+      const ty = buy ? y(b.low) + 8 : y(b.high) - 8;
+      const s = Math.max(4.5, Math.min(7, bodyW * 0.7));
+      ctx.fillStyle = c;
+      ctx.beginPath();
+      if (buy) { ctx.moveTo(cx, ty); ctx.lineTo(cx + s, ty + s * 1.6); ctx.lineTo(cx - s, ty + s * 1.6); }
+      else { ctx.moveTo(cx, ty); ctx.lineTo(cx + s, ty - s * 1.6); ctx.lineTo(cx - s, ty - s * 1.6); }
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+
+    // --- the second scale: lines over the candles, read on their own axis -------
+    let sAt: ((py: number) => number) | null = null;
+    if (secondary) {
+      const series = secondary.lines.map((o) => {
+        const byBar = new Map<number, number>();
+        for (const p of o.points) { const i = at(p.ts); if (i !== null) byBar.set(i, p.value); }
+        return { o, pts: [...byBar.entries()].sort((q, r) => q[0] - r[0]) };
+      });
+      const vals = series.flatMap((q) => q.pts.map((p) => p[1]));
+      if (vals.length) {
+        if (secondary.baseline != null) vals.push(secondary.baseline);
+        let sLo = Math.min(...vals), sHi = Math.max(...vals);
+        const sp = (sHi - sLo) * 0.1 || Math.abs(sHi) * 0.01 || 1;
+        sLo -= sp; sHi += sp;
+        const sy = (v: number) => PAD_TOP + (1 - (v - sLo) / (sHi - sLo)) * plotH;
+        sAt = (yy: number) => sLo + (1 - (yy - PAD_TOP) / plotH) * (sHi - sLo);
+        const ax = plotW + PAD_RIGHT;            // where the second axis starts
+        // its column: a hairline, a title, and its own ticks (no grid: the price grid is enough)
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(Math.round(ax) + 0.5, PAD_TOP); ctx.lineTo(Math.round(ax) + 0.5, PAD_TOP + plotH); ctx.stroke();
+        ctx.font = '11px ui-monospace, "SF Mono", Menlo, monospace';
+        ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillStyle = COLORS.axisFaint;
+        const n = Math.max(3, Math.min(8, Math.round(plotH / 60)));
+        for (let k = 0; k <= n; k++) {
+          const v = sLo + ((sHi - sLo) * k) / n;
+          ctx.fillText(secondary.fmt(v), ax + 9, Math.round(sy(v)) + 0.5);
+        }
+        if (secondary.title) {
+          ctx.font = '10.5px var(--font-display), system-ui, sans-serif';
+          ctx.fillText(secondary.title, ax + 9, PAD_TOP - 19);
+        }
+        ctx.save();
+        ctx.beginPath(); ctx.rect(0, PAD_TOP - 4, plotW, plotH + 8); ctx.clip();
+        if (secondary.baseline != null) {
+          const yb = Math.round(sy(secondary.baseline)) + 0.5;
+          ctx.strokeStyle = 'rgba(255,255,255,0.13)'; ctx.setLineDash([2, 5]);
+          ctx.beginPath(); ctx.moveTo(0, yb); ctx.lineTo(plotW, yb); ctx.stroke(); ctx.setLineDash([]);
+        }
+        for (const { o, pts } of series) {
+          if (pts.length < 2) continue;
+          ctx.strokeStyle = o.color; ctx.lineWidth = o.width; ctx.globalAlpha = o.alpha ?? 1; ctx.lineJoin = 'round';
+          ctx.beginPath();
+          pts.forEach(([i, val], k) => (k ? ctx.lineTo(x(i), sy(val)) : ctx.moveTo(x(i), sy(val))));
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+        ctx.restore();
+        // the newest visible value of each line, as a pill on its axis
+        ctx.font = '11px ui-monospace, "SF Mono", Menlo, monospace';
+        for (const { o, pts } of series) {
+          if (!pts.length) continue;
+          const lv = pts[pts.length - 1][1];
+          axisLabel(ctx, ax, Math.round(sy(lv)) + 0.5, secondary.fmt(lv), o.color, '#0e1013', AXIS2 - 6);
+        }
+      }
+    }
+
     // --- last price ----------------------------------------------------------
     // The newest bar of the SERIES, not of the visible window, so panning into
     // history does not relabel an old level as "current price".
@@ -266,9 +409,12 @@ export default function CandleChart({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // price under the cursor, on the price axis
+      // price under the cursor on the price axis, and the second scale's value on its own
       ctx.font = '11px ui-monospace, "SF Mono", Menlo, monospace';
       axisLabel(ctx, plotW, hy, fmtPrice(priceAt(hv.y)), COLORS.label, COLORS.labelText);
+      if (sAt && secondary && hv.y <= PAD_TOP + plotH) {
+        axisLabel(ctx, plotW + PAD_RIGHT, hy, secondary.fmt(sAt(hv.y)), COLORS.label, COLORS.labelText, AXIS2 - 6);
+      }
 
       // time under the cursor, on the time axis
       const idx = Math.max(0, Math.min(slice.length - 1, Math.round((hv.x - slot / 2) / slot)));
@@ -281,7 +427,7 @@ export default function CandleChart({
       ctx.textAlign = 'center';
       ctx.fillText(stamp, hx, H - PAD_BOTTOM + 12);
     }
-  }, [bars, geom, showVolume, scale]);
+  }, [bars, geom, showVolume, scale, overlays, markers, vlines, secondary]);
 
   const barAt = useCallback((px: number): Bar | null => {
     const { plotW } = geom();
@@ -345,7 +491,13 @@ export default function CandleChart({
   useEffect(() => {
     if (prevKey.current !== seriesKey) {
       // A genuinely different series: open at the live edge.
-      view.current = { offset: 0, visible: DEFAULT_VISIBLE, yScale: 1 };
+      let visible = DEFAULT_VISIBLE;
+      if (fitFrom != null && bars.length) {
+        const from = bars.findIndex((b) => b.ts >= fitFrom);
+        const need = from < 0 ? 0 : bars.length - from;
+        visible = Math.max(DEFAULT_VISIBLE, Math.min(MAX_VISIBLE, Math.round(need * 1.35 + 12)));
+      }
+      view.current = { offset: 0, visible, yScale: 1 };
       prevKey.current = seriesKey;
       prevLen.current = 0;
     } else if (prevLen.current > 0 && bars.length > prevLen.current) {
@@ -418,7 +570,7 @@ export default function CandleChart({
   /* Which region the pointer is in decides what a drag does. */
   const zoneOf = (px: number, py: number) => {
     const { w, h } = size.current;
-    if (px > w - PAD_RIGHT) return 'scaleY';
+    if (px > w - PAD_RIGHT - (secondary ? AXIS2 : 0)) return 'scaleY';
     if (py > h - PAD_BOTTOM) return 'scaleX';
     return 'pan';
   };
@@ -505,8 +657,8 @@ export default function CandleChart({
 /* A pill on the price axis, as TradingView draws for the last price and the
  * crosshair. */
 function axisLabel(ctx: CanvasRenderingContext2D, plotW: number, py: number,
-                   text: string, bg: string, fg: string) {
-  const w = Math.min(ctx.measureText(text).width + 14, PAD_RIGHT - 6);
+                   text: string, bg: string, fg: string, max = PAD_RIGHT - 6) {
+  const w = Math.min(ctx.measureText(text).width + 14, max);
   ctx.fillStyle = bg;
   roundRect(ctx, plotW + 4, py - 9, w, 18, 3);
   ctx.fill();

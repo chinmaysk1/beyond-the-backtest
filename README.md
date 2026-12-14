@@ -489,7 +489,63 @@ Operating it for other people's trading may need the licensor's permission, so
 accounts stay invitation-only (there is no sign-up) until that is settled. The
 runtime sits behind one adapter; PineTS (AGPL) is the drop-in alternative.
 
+## Status — Weeks 9–10, paper trading
+
+**Any finished test can now be paper traded.** "Start paper trading" on a
+test's page (or `start_paper` from your own AI) freezes exactly what that test
+ran -- the strategy row (rows are never edited), its settings, market,
+adjustment and costs -- and trades incoming bars with its own $1,000 of paper
+money. A score is not required; a low or missing one earns a note, not a gate.
+The Paper room shows every session on the Data page's own chart, with buy and
+sell markers on the bars and the session's balance and $1,000 held as lines on
+a second, dollar axis.
+
+```bash
+python -m btb.paper trader          # the btb-trader container: feed, trade, guard, every 5 s
+python -m btb.paper trader --once   # one pass
+```
+
+**Its own process and its own database role.** The proposal promised that "a
+bug in the research code cannot place an order": the trader is a separate
+container, and it connects as `btb_trader` (`deploy/paper-roles.sql`), which
+can read market data and strategies and write only `paper_*` tables. The web
+app records sessions and pause/resume/stop; only the trader writes orders,
+fills and equity.
+
+| Module | Does |
+|---|---|
+| `paper/step.py` | One closed bar of one session, pure: fill the pending order at this bar's open, mark at its close, guard, and order the script's new target for the next open. Downtime never manufactures fills; a reversal closes, then opens. |
+| `paper/signal.py` | The script's target after the newest closed bar, by replaying the frozen script (same compiled library, inputs, cost overrides, adjusted series) with orders honoured from the session's first bar. It reads the position the script's own broker holds -- see below. |
+| `paper/broker.py`, `ledger.py` | Bar fills with the test's own costs (bps or ticks, percent or cash commission), sized from the session's own cash so it never borrows. |
+| `paper/store.py` | One transaction per processed bar, the session row locked `FOR UPDATE SKIP LOCKED`; idempotency keys on orders and fills as a backstop. |
+| `paper/trader.py` | The loop: a feeder that fetches each active market's bar the moment it closes (through the one audited ingest path, with backoff), then each session, then the guards. |
+| `paper/calendar.py` | When a bar closes on the real NYSE calendar (holidays, early closes), for the stale-data guard. |
+
+**Guards.** A next bar that misses its publication budget while its market is
+open pauses the session, which resumes by itself when bars arrive; a script
+error pauses it; a drawdown past 1.5x the test's worst holds it (exits still go
+through); a ledger that stops adding up halts it. Stop sells at the newest
+close.
+
+**What the paper session follows, measured.** After each closed bar it holds
+the position the script's backtest held after that bar (`tests/test_paper_parity.py`,
+on the BTC fixture, every bar of a 120-bar stretch, both fill modes), then
+fills that change at the next open. For scripts that fill on close -- every
+library strategy -- that is the same trades one open later. For scripts that
+fill at the next open it is one bar behind the backtest, every time. Reading
+the pending order instead was tried (a flat bar appended at the close for it to
+fill on) and rejected: whether PineForge fills it depends on the script also
+running on the real next bar, so it sometimes took trades the backtest never
+did. A 100%-of-equity short that Pine's broker margin-calls in pieces is
+followed as the script holds it; the paper account itself never borrows.
+
+**Restart safety, tested against a real Postgres** (`tests/test_paper_db.py`,
+a throwaway database): a process killed after writing a bar's fills but before
+committing leaves nothing, and the retry fills exactly once; bars missed while
+the trader was down fill nothing; stale data pauses and fresh bars resume.
+
 ## Next
 
-Weeks 9–12: paper trading -- the forward test from live data -- and the site
-going public behind Caddy.
+Weeks 11–12: fills against Bitstamp's live bid/ask for crypto, stock sessions
+on better data, then the site public behind Caddy and a soak of unattended
+sessions.

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import type { Bar } from '../lib/adjust';
 import { flyCards, flyTitle } from '../lib/flight';
+import { startSession } from '../lib/paper';
 import { ROOMS, type RoomId } from '../lib/rooms';
 import type { AdjustMode, Market } from '../lib/types';
 
@@ -12,7 +13,7 @@ import Brand from './Brand';
 import CandleChart from './CandleChart';
 import Landing, { type Stage } from './Landing';
 import MarketList from './MarketList';
-import SoonView from './SoonView';
+import PaperView from './PaperView';
 import ResultsView from './ResultsView';
 import StrategiesView, { loadLibrary, type Opened } from './StrategiesView';
 
@@ -42,6 +43,8 @@ export default function Dashboard({ username }: { username: string }) {
   const [tab, setTab] = useState<RoomId>('data');
   // The test open in Results, if any: where a run from Strategies lands.
   const [opened, setOpened] = useState<Opened | null>(null);
+  // The paper session open in the Paper room, if any.
+  const [paperOpen, setPaperOpen] = useState<number | null>(null);
 
   /* -- landing <-> app ------------------------------------------------------
    *
@@ -82,10 +85,8 @@ export default function Dashboard({ username }: { username: string }) {
 
   // A link to one test (?test=ID, as the MCP tools return): skip the landing
   // and open it in Results. The query is dropped so a reload starts normally.
-  useEffect(() => {
-    const id = Number(new URLSearchParams(window.location.search).get('test'));
-    if (!Number.isSafeInteger(id) || id < 1) return;
-    window.history.replaceState(null, '', window.location.pathname);
+  // Open one test in Results, with its sweep (and so its score).
+  const openTest = useCallback((id: number) => {
     fetch(`/api/backtests/${id}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((job: { kind?: string; sweepId?: number | null } | null) => {
@@ -96,6 +97,20 @@ export default function Dashboard({ username }: { username: string }) {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const id = Number(q.get('test')), paper = Number(q.get('paper'));
+    if (Number.isSafeInteger(paper) && paper > 0) {
+      // A paper session link (?paper=ID, as the MCP tools return).
+      window.history.replaceState(null, '', window.location.pathname);
+      setPaperOpen(paper); setTab('paper'); setStage('app');
+      return;
+    }
+    if (!Number.isSafeInteger(id) || id < 1) return;
+    window.history.replaceState(null, '', window.location.pathname);
+    openTest(id);
+  }, [openTest]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -273,7 +288,11 @@ export default function Dashboard({ username }: { username: string }) {
               className={tab === r.id ? 'on' : ''}
               type="button"
               // Results again, from inside a test, goes back to the list.
-              onClick={() => { if (r.id === 'results' && tab === 'results') setOpened(null); setTab(r.id); }}
+              onClick={() => {
+                if (r.id === 'results' && tab === 'results') setOpened(null);
+                if (r.id === 'paper' && tab === 'paper') setPaperOpen(null);
+                setTab(r.id);
+              }}
             >
               {r.title}{!r.live && <span className="soon-dot" />}
             </button>
@@ -299,11 +318,19 @@ export default function Dashboard({ username }: { username: string }) {
 
       <div className="stage">
       {tab === 'strategies' ? <StrategiesView markets={markets} onDone={(t) => { setOpened(t); setTab('results'); }} />
-        : tab === 'results' ? <ResultsView open={opened} setOpen={setOpened} onNewTest={() => setTab('strategies')} />
-        : tab !== 'data' ? <SoonView room={tab} /> : (<>
+        : tab === 'results' ? <ResultsView open={opened} setOpen={setOpened} onNewTest={() => setTab('strategies')}
+                                           onStartPaper={async (req) => {
+                                             const out = await startSession(req.testId);
+                                             if ('error' in out) return out.error;
+                                             setPaperOpen(out.id); setTab('paper');
+                                             return null;
+                                           }} />
+        : tab === 'paper' ? <PaperView open={paperOpen} setOpen={setPaperOpen}
+                                       onOpenTest={openTest} />
+        : (<>
       <div className="head">
         <div className="title">
-          <h1>{symbol ?? 'â€”'}</h1>
+          <h1>{symbol ?? '—'}</h1>
         </div>
 
         <div className="seg">
@@ -365,7 +392,7 @@ export default function Dashboard({ username }: { username: string }) {
           <div className="chart-col">
             <div className="ohlc mono">
               {error && <span style={{ color: 'var(--bad)' }}>{error}</span>}
-              {!error && loading && <span>loadingâ€¦</span>}
+              {!error && loading && <span>loading…</span>}
               {!error && !loading && shown && <Ohlc bar={shown} />}
             </div>
           </div>

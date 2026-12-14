@@ -5,6 +5,7 @@ import { prisma } from './db';
 import { CheckUnavailable, checkPine } from './pineCheck';
 import { MAX_SOURCE_CHARS } from './pine';
 import { PINE_REFERENCE } from './pineReference';
+import { MAX_ACTIVE, listSessions, startSession } from './paperServer';
 import { queueTest } from './queueTest';
 import { listTests, testReport } from './tests';
 
@@ -12,7 +13,7 @@ import { listTests, testReport } from './tests';
  *
  * One fresh server per request (the SDK's stateless model), bound to the user
  * the bearer token belongs to -- every tool reads and writes only that user's
- * tests. Six tools, in the order a model uses them:
+ * tests. Eight tools, in the order a model uses them:
  *
  *   get_reference   the Pine contract (btb/pine/REFERENCE.md)
  *   list_markets    what can be tested, on which timeframes, over how long
@@ -20,6 +21,8 @@ import { listTests, testReport } from './tests';
  *   run_test        queue a test exactly as the Strategies tab does
  *   get_test        wait for it (up to 50 s a call), then the score and why
  *   list_tests      the user's tests, to compare attempts
+ *   start_paper     paper trade a finished test with $1,000 of paper money
+ *   paper_status    how the paper sessions are doing
  *
  * Results are JSON text: models read it well, and it is what the pages show.
  */
@@ -137,6 +140,44 @@ export function buildServer(userId: string, origin: string) {
         zero_costs: t.zeroCosts, created_at: t.createdAt, url: `${origin}/?test=${t.id}`,
       }));
     return text(rows);
+  });
+
+  server.registerTool('start_paper', {
+    title: 'Start paper trading',
+    description: 'Start a paper-trading session from a finished test: its exact script, settings, market and '
+      + 'costs trade incoming bars with $1,000 of paper money, filled at the next bar’s open with the test’s '
+      + `costs. Any finished test can start one; no score is required. At most ${MAX_ACTIVE} running per account.`,
+    inputSchema: z.object({ test_id: z.number().int().positive().describe('A finished test, from run_test or list_tests') }),
+  }, async ({ test_id }) => {
+    const out = await startSession(userId, test_id);
+    if (!out.ok) return fail(out.error);
+    return text({ session_id: out.id, status: 'waiting', url: `${origin}/?paper=${out.id}`,
+                  next: 'It trades from the next bar that closes. Check it with paper_status.' });
+  });
+
+  server.registerTool('paper_status', {
+    title: 'Paper sessions',
+    description: 'This account’s paper sessions, or one of them: balance against the $1,000 start, return '
+      + 'against simply holding, position, trades, status (and why, if paused, held or halted), and when it '
+      + 'next acts.',
+    inputSchema: z.object({ session_id: z.number().int().positive().optional() }),
+    annotations: { readOnlyHint: true },
+  }, async ({ session_id }) => {
+    const all = await listSessions(userId, session_id);
+    if (session_id && !all.length) return fail(`No paper session ${session_id} on this account`);
+    return text(all.map((p) => {
+      const eq = p.cash + p.qty * p.mark;
+      const bh = p.curve.bh.length ? p.curve.bh[p.curve.bh.length - 1] : p.capital;
+      return {
+        session_id: p.id, test_id: p.testId, strategy: p.title, symbol: p.symbol, timeframe: p.timeframe,
+        status: p.status, reason: p.reason, balance: Math.round(eq * 100) / 100, started_with: p.capital,
+        return_pct: Math.round((eq / p.capital - 1) * 1e4) / 100,
+        holding_return_pct: Math.round((bh / p.capital - 1) * 1e4) / 100,
+        position: p.qty, trades: p.fills.filter((f) => f.why.startsWith('enter')).length,
+        bars: p.curve.ts.length, next_bar_closes: new Date(p.nextBarTs * 1000).toISOString(),
+        url: `${origin}/?paper=${p.id}`,
+      };
+    }));
   });
 
   server.registerPrompt('write_strategy', {
